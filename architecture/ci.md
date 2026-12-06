@@ -52,7 +52,7 @@ graph TD
 | `ci-fuzz.yml` | `v*` tags, manual | `prepare-seeds.sh`, then `campaign.sh` for each target, the three framed targets included (600 s by default); findings uploaded as `findings-<target>.tar.gz`, since AFL file names contain `:`, which `upload-artifact` rejects. |
 | `ci-miri.yml` | `v*` tags, manual | `scripts/miri.sh` on nightly: exact-named tests for the vector kernels and `BorrowedBuf` output under Miri, interpreted for x86-64 with `MIRI_TARGET_CPU=native`, so the runner's CPU picks the backends. See [memory checks](#memory-checks). |
 | `ci-sanitizer.yml` | `v*` tags, manual | Nightly `-Zsanitizer=address` release builds, LeakSanitizer included: every integration test with `framed` (the two that forget an owning guard on purpose without leak detection), then the kernel and uninitialized-output unit modules on the runner's own backends. |
-| `release.yml` | manual from a `v*` tag | Tag/version match, then `cargo publish` through crates.io trusted publishing. |
+| `release.yml` | manual from a `v*` tag | Tag matches the version of every publishable workspace member (they inherit it from `[workspace.package]`), then `cargo publish --workspace` publishes `mzstd` and `mzstd-ffi` in dependency order through crates.io trusted publishing; `zstd-ffi` is `publish = false`. |
 
 `ci.yml`, `ci-lean.yml`, `ci-coverage.yml`, `ci-benchmarks.yml`,
 `ci-fuzz.yml`, `ci-miri.yml` and `ci-sanitizer.yml` declare

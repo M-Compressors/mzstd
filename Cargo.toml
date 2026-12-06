@@ -1,12 +1,12 @@
 [package]
 name = "mzstd"
-version = "0.2.17"
-edition = "2024"
-rust-version = "1.89"
-license = "MIT OR Apache-2.0"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
 description = "Zstandard (RFC 8878) compression and decompression in safe Rust; single-threaded encoding is byte-identical to zstd 1.6.0"
-repository = "https://github.com/M-Compressors/mzstd"
-homepage = "https://m-compressors.github.io/mzstd/"
+repository.workspace = true
+homepage.workspace = true
 documentation = "https://docs.rs/mzstd"
 readme = "README.md"
 keywords = ["zstd", "zstandard", "compression", "encoder", "decoder"]
@@ -27,14 +27,12 @@ exclude = [
 ]
 
 [dependencies.thiserror]
-version = "2"
+workspace = true
 optional = true
-default-features = false
 
 [dependencies.fearless_simd]
-version = "1"
+workspace = true
 optional = true
-default-features = false
 
 # `#[simd]` enters a token's feature context with each argument passed
 # separately, where `Simd::vectorize` moves them into one closure struct.
@@ -60,7 +58,7 @@ optional = true
 default-features = false
 
 [dependencies.hotpath]
-version = "0.33.0"
+workspace = true
 optional = true
 
 [dev-dependencies]
@@ -68,21 +66,20 @@ rayon = "1.12"
 
 # Retain the independent scalar oracle only for development builds.
 [dev-dependencies.fearless_simd]
-version = "1"
-default-features = false
+workspace = true
 features = ["force_support_fallback", "std"]
 
 [dev-dependencies.criterion]
-version = "0.8"
+workspace = true
 
 # Criterion adapter for `hotpath-criterion.yml`: `benches/compress.rs` and
 # `benches/decompress.rs` import Criterion through `hotpath::criterion`.
 [dev-dependencies.hotpath]
-version = "0.33.0"
+workspace = true
 features = ["criterion-0-8"]
 
 [dev-dependencies.zstd-ffi]
-path = "zstd-ffi"
+workspace = true
 
 # Profiling driver for the hotpath features and the `hotpath benchmark`
 # workflow; it builds without them as a plain compression loop.
@@ -164,5 +161,46 @@ hotpath-cloud = ["hotpath", "hotpath/hotpath-cloud"]
 members = ["zstd-ffi", "mzstd-ffi"]
 # The fuzz packages pull in AFL's and libFuzzer's runtimes; keeping them out of
 # the workspace leaves `cargo test` and `cargo clippy` unaffected by them.
+# Excluded packages cannot inherit from `[workspace.package]` or
+# `[workspace.dependencies]`, so they keep their own fields.
 exclude = ["benchmarks/comparison", "fuzz/afl", "fuzz/libfuzzer"]
 resolver = "3"
+
+# Metadata the member crates inherit with `<field>.workspace = true`. A
+# release bumps `version` here and the `mzstd` entry of
+# `[workspace.dependencies]` together.
+[workspace.package]
+version = "0.2.17"
+edition = "2024"
+rust-version = "1.89"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/M-Compressors/mzstd"
+homepage = "https://m-compressors.github.io/mzstd/"
+
+# Dependencies shared by the members, inherited with `workspace = true`.
+# Default features are off wherever a member needs them off; members that
+# want them name the features they use.
+[workspace.dependencies.mzstd]
+path = "."
+version = "0.2.17"
+default-features = false
+
+[workspace.dependencies.zstd-ffi]
+path = "zstd-ffi"
+
+[workspace.dependencies.thiserror]
+version = "2"
+default-features = false
+
+[workspace.dependencies.fearless_simd]
+version = "1"
+default-features = false
+
+[workspace.dependencies.hotpath]
+version = "0.33.0"
+
+[workspace.dependencies.criterion]
+version = "0.8"
+
+[workspace.dependencies.cc]
+version = "1.2"

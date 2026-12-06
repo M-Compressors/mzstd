@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **Workspace-wide package metadata.** `version`, `edition`,
+  `rust-version`, `license`, `repository` and `homepage` live in the root
+  `[workspace.package]`, and `mzstd`, `mzstd-ffi` and `zstd-ffi` inherit
+  them; shared dependencies (`mzstd`, `zstd-ffi`, `thiserror`,
+  `fearless_simd`, `hotpath`, `criterion`, `cc`) come from
+  `[workspace.dependencies]`. `zstd-ffi` now carries the workspace version
+  and MSRV and keeps the vendored library's license and homepage.
+- **The release workflow publishes the workspace.** `cargo publish
+  --workspace` releases `mzstd` and `mzstd-ffi` together from one tag, after
+  checking the tag against every publishable member's version.
+
 ## [v0.2.17](https://github.com/M-Compressors/mzstd/releases/tag/v0.2.17) - 2026-11-26
 
 - **`DecodeLimits::with_unbounded_window`** and

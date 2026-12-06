@@ -1,12 +1,12 @@
 [package]
 name = "mzstd-ffi"
-version = "0.2.17"
-edition = "2024"
-rust-version = "1.89"
-license = "MIT OR Apache-2.0"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
 description = "C ABI for mzstd: one-shot and streaming Zstandard compression and decompression"
-repository = "https://github.com/M-Compressors/mzstd"
-homepage = "https://m-compressors.github.io/mzstd/"
+repository.workspace = true
+homepage.workspace = true
 readme = "README.md"
 keywords = ["zstd", "zstandard", "compression", "ffi", "c"]
 categories = ["compression", "external-ffi-bindings"]
@@ -18,19 +18,18 @@ include = ["src/**", "include/**", "README.md"]
 crate-type = ["cdylib", "staticlib", "rlib"]
 
 [dependencies.mzstd]
-path = ".."
-version = "0.2.17"
-default-features = false
+workspace = true
 features = ["std", "compression", "decompression"]
 
 [dependencies.thiserror]
-version = "2"
+workspace = true
+features = ["std"]
 
 [dev-dependencies.zstd-ffi]
-path = "../zstd-ffi"
+workspace = true
 
 [dev-dependencies.criterion]
-version = "0.8"
+workspace = true
 
 [[bench]]
 name = "one_shot"

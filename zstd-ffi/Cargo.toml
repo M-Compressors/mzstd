@@ -1,11 +1,14 @@
 [package]
 name = "zstd-ffi"
-version = "0.1.0"
-edition = "2024"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
 links = "zstd"
+# The vendored C library's own license and home, not the workspace's.
 license = "BSD-3"
 description = "Raw Rust FFI bindings to the vendored Zstandard C library, used as the mzstd test oracle"
 homepage = "https://github.com/facebook/zstd"
+repository.workspace = true
 publish = false
 include = [
     "src/**",
@@ -27,4 +30,4 @@ include = [
 ]
 
 [build-dependencies]
-cc = "1.2"
+cc.workspace = true
