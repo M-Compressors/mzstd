@@ -27,6 +27,7 @@ sequenceDiagram
     else compressed block
         B->>B: MatchCopy from backend.has_fast_shuffle()
         B->>B: fearless_simd::dispatch!(backend.block_decode_level(), simd => ...)
+        B->>H: #[simd] HuffmanTable::read_on: a tree description
         B->>H: #[simd] kernel: literals
         B->>Q: #[simd] kernel: sequences
     end
@@ -39,6 +40,9 @@ block. The two hot loops are separate `#[fearless_simd_macros::simd]`
 functions: each is compiled per level with that level's target features
 (on AVX2 that includes BMI2, so bit reads use `shrx`/`bzhi`), and keeping
 them apart keeps each loop's register allocation independent.
+`HuffmanTable::read_on`, which reads a block's tree description, is a
+third one, for the same features (see
+[Huffman literals](#huffman-literals)).
 `MatchCopy::Shuffle` is chosen on levels with a native byte shuffle
 (SSSE3 and up, NEON, WASM SIMD); `sse2` and `fallback` use
 `MatchCopy::Scalar`.
@@ -75,6 +79,7 @@ classDiagram
         +look(n) / look_nonzero(n) / read(n) / skip(n)
         +reload_fast(src)
         +reload(src) bool
+        +reload_in_line(src) bool
         +overflowed() bool
         +is_exhausted() bool
     }
@@ -95,7 +100,10 @@ classDiagram
   moves back by `(64 - avail) / 8` bytes. Near the start, the cautious
   refill is cold and takes the container by value so the hot loop can keep
   it in registers. At `pos == 0` it returns directly without that cold
-  call. Valid exhaustion is `pos == 0 && avail == 0`; overreading wraps
+  call. `reload_in_line` is the same refill, with the same answer, and
+  nothing out of line, for the sequence loops (see
+  [Sequences](#sequences)) and the Huffman weights (see
+  [Huffman literals](#huffman-literals)). Valid exhaustion is `pos == 0 && avail == 0`; overreading wraps
   `avail` above 64 and refills preserve that overflow until validation
   rejects it. The Huffman weight decoder checks the same overflow state.
 - **`Sentinel`** is the reference's fast-loop stream
@@ -117,7 +125,7 @@ classDiagram
 
 ```mermaid
 flowchart TD
-    Read["HuffmanTable::read: weights 4 per refill, rows filled by weight in runs"] --> Kind{four streams?}
+    Read["HuffmanTable::read_on, compiled for the SIMD level: weights 4 per refill, rows filled by weight in runs"] --> Kind{four streams?}
     Kind -->|no| Tail1[decode_tail: HUF_decodeStreamX1]
     Kind -->|yes| Open[open four BitContainers]
     Open --> Fast{every pos >= 8?}
@@ -158,6 +166,30 @@ flowchart TD
   refill while a whole word can be refilled, then follow the reference's
   per-symbol overflow tail. Reading a tree costs about 35% fewer
   instructions than the per-symbol fill, with far fewer mispredictions.
+- A block reads its description through `HuffmanTable::read_on`, a
+  `#[simd]` function of its own into which `read_in_line`, `fill`,
+  `fse::decode_weights` and `FseTable::from_distribution` are inlined, so
+  that they are compiled for the level's instruction set: `shrx` and
+  `bzhi` for the weights' bit reads, `lzcnt` for the table's transitions,
+  32-byte stores for the rows. `HuffmanTable::read` is the same body at
+  the baseline, for a dictionary's table, which is read once. Two more
+  things in `decode_weights` count for small frames, whose description is
+  a few dozen bytes:
+  - Its refills are `BitContainer::reload_in_line`. A weight stream of 50
+    bytes is within a word of its start for a good half of the
+    four-symbol loop's refills, and `reload` calls `reload_tail` for each
+    of those: 12 calls a description on the records below.
+  - The loop after it holds the two states by name and swaps them after
+    each symbol. As an array indexed by the turn they lived in memory
+    (LLVM does not split an aggregate indexed by a variable).
+
+  On a thousand 120-byte records, each its own level-3 frame with its own
+  description (i9-13900K, AVX2, 2026-12-15): 7546 instructions a
+  description where `read`, `decode_weights` and `reload_tail` took 9389
+  (the reference's `HUF_readDTableX1_wksp`, `HUF_readStats`,
+  `FSE_decompress_wksp` and `FSE_buildDTable`: 7908), and the thousand
+  frames decode in 1207 us where they took 1300 (zstd 1.6.0: 1190).
+  Larger inputs, one description to a block of 128 KiB, are unchanged.
 - `single_rounds` splits the four output segments once and walks them as
   fixed-size chunks (`windows`, `single_round`), storing each stream's
   five (or four) symbols straight into its chunk, with no per-stream window
@@ -347,10 +379,21 @@ flowchart TD
     Custom --> Init
     Reuse --> Init
     Init --> Next{sequences left?}
-    Next -->|yes| Dec[SequenceDecoder::decode: ZSTD_decodeSequence]
-    Dec -->|zero repeat offset| EOff[Offset]
-    Dec --> Exe[Executor::execute: ZSTD_execSequence]
-    Exe -->|literals overrun| ELit[LiteralsOverrun]
+    Next -->|"16 or more, and none of the last 8 was declined"| Stretch[Executor::run_stretch: decode and execute, to the block's last sequence]
+    Stretch -->|zero repeat offset| EOff[Offset]
+    Stretch -->|literals overrun| ELit[LiteralsOverrun]
+    Stretch -->|"a sequence the wildcopies decline; the next 8 sequences one at a time"| Here
+    Stretch -->|"none left before the last"| Next
+    Next -->|"fewer, after a declined one, or the last"| Dec[SequenceDecoder::decode: ZSTD_decodeSequence]
+    Dec -->|zero repeat offset| EOff
+    Dec --> Here{"Executor::execute_here: match inside the dictionary, 32 bytes short of its end, with room for the overlength?"}
+    Here -->|yes| DictWild[copy_from_dictionary: wildcopy literals; wildcopy the match from the dictionary]
+    DictWild --> Next
+    Here -->|no| End{"copy_at_the_end: a fixed output, the sequence ends within 32 bytes of its end, and the match does not overlap what it writes?"}
+    End -->|yes| Short[copy_short: literals and match, exactly, in line]
+    Short --> Next
+    End -->|no| Exe[Executor::execute: ZSTD_execSequence]
+    Exe -->|literals overrun| ELit
     Exe -->|match_end + 32 <= out.len| Wild[offset check; wildcopy literals; wildcopy match]
     Exe -->|"else, GROW = false"| Exact[execute_exactly, cold: BlockSize / Offset / OutputFull; exact copies]
     Exe -->|"else, GROW = true"| Cold[leave the loop with the sequence: append, grow or execute_exactly, then resume]
@@ -419,6 +462,89 @@ flowchart TD
   retries it, else runs `execute_exactly` (dictionary, end of output,
   errors in the old order: block size, offset, output full). Then the loop
   resumes.
+- `Executor::run_stretch` decodes and executes nearly all of a block's
+  sequences: `Executor::run` enters it when at least 16 (`STRETCH_MIN`)
+  are left before the block's last one, and it goes on to that one while
+  the wildcopies take every sequence. The loop of `run` decodes the last
+  sequence, which leaves the states alone, and all of a block that has
+  fewer: a stretch costs a call and the copies of the state both ways.
+  A sequence the stretch declines is executed by `Executor::execute_here`,
+  as the loop of `run` executes its own; the next 8 sequences
+  (`STRETCH_PAUSE`) are then decoded one at a time, since the ones that
+  reach into a dictionary come together and each would end a stretch at
+  once. Four things make the stretch what it is:
+  - It is a function of its own (`#[simd]`, `#[inline(never)]`). Inlined
+    into `SequenceTables::execute` the loop shared its registers with all
+    of that function, and its speed moved by 5% and more with changes to
+    code that never runs in it.
+  - It works on copies of the container, the states, the repeat offsets,
+    the count and the executor's positions, stored back where it ends, and
+    the repeat offsets are a variable of their own. In `SequenceDecoder`
+    they share a struct with the container and the states; they are
+    indexed by a value read from the stream, LLVM does not split an
+    aggregate that is indexed by a variable, and so the loop stored and
+    reloaded the container and the states for every sequence.
+  - It holds no call. A declined sequence ends it, and its refills are
+    `BitContainer::reload_in_line`, whose refill near the stream's start
+    is in line too, where `reload` calls `reload_tail`. A call inside a
+    loop, however cold, leaves only the six registers a call preserves
+    for what lives across the loop. The loop of `run` refills the same
+    way: a block of a few sequences refills near the start every time,
+    and the records with a dictionary took 248 us with `reload` there
+    and take 230 with these.
+  - It carries the three current rows (`&SeqRow`) from one sequence to the
+    next, not the states: a row is one pointer where a state and its table
+    are two registers, and the table is then read once per sequence, for
+    the next row. The states are taken from the rows' addresses where the
+    stretch ends (`states_of`). With the states carried beside the rows,
+    LLVM went back to indexing the tables by them.
+
+  Against the loop before it, with the short-offset copies, on an i9-13900K with
+  AVX2, 2026-12-15, the minimum of 400 passes (2000 for the records), in
+  microseconds, with the reference's time for the same frames:
+
+  | frames (level 3) | before | now | reference |
+  | --- | --- | --- | --- |
+  | 64 column buffers (`corpus::columns(16, 4)`) | 4152 | 3717 | 3685 |
+  | its 16 buffers of ascending keys | 1143 | 1046 | 979 |
+  | its 16 buffers of small values | 1286 | 1119 | 1137 |
+  | its 16 buffers of decimals | 1289 | 1125 | 1145 |
+  | its 16 buffers of offsets | 400 | 400 | 393 |
+  | `alice29.txt` | 127 | 116.5 | 114.5 |
+  | `corpus::text`, 1 MiB | 591 | 534 | 499 |
+  | `corpus::binary`, 1 MiB | 980 | 910 | 925 |
+  | 1000 records, one frame each, with a dictionary | 245 | 229 | 160 |
+  | the same records without a dictionary | 1292 | 1291 | 1195 |
+
+  The records with a dictionary then went to 200 us with
+  `Executor::copy_from_dictionary`, below under Dictionaries, and the
+  records without one to 1207 us with `HuffmanTable::read_on`, above
+  under Huffman literals.
+
+  The stretch runs 1970.3M instructions for 40 passes over the column
+  buffers, where the old loop ran 2095.8M and the reference's
+  `ZSTD_decompressSequences` runs 1732.1M. The keys show what the entry
+  condition is worth: their sequences take a third of a bit each, a
+  block's bitstream is some 350 bytes, and a stretch that started 64
+  bytes from the stream's start and ended 16 bytes from it, as the first
+  one did, left 18% of them to the loop of `run`.
+- Tried with it and not kept (same host and date):
+  - A stretch for blocks of 4 sequences and more: the records with a
+    dictionary, some 8 sequences a frame and nearly all of them matches
+    into the dictionary, took 273 us where they take 251 without a
+    stretch (both before `run` refilled in line).
+  - The same loop inlined in `Executor::run`, with fixed outputs
+    executing declined sequences where they are: as fast on columns and
+    text, but 11% slower on small frames with a dictionary, and it lost
+    its whole gain when the cautious loop next to it changed.
+  - Decoding up to 64 sequences ahead of their execution, in one function
+    or with the decoding loop in a function of its own: 11-15% slower.
+    The bitstream is one dependency chain, and interleaved with the
+    copies it runs alongside them.
+  - A reader that holds the stream up to the container's last byte, to
+    drop the position and the refill's bounds test: 6% slower. The
+    compiler did not prove that the shortened slice keeps a word and
+    selected between it and an empty slice.
 - An offset with more than one extra bit is read with `BitContainer::read`
   (`sub`, `shrx`, `bzhi`), not `look_nonzero`, whose two shifts each need a
   negated count: four instructions fewer per such sequence.
@@ -438,9 +564,22 @@ flowchart TD
 | literals | one 16-byte chunk, then 32-byte chunks |
 | match, offset >= 32 | 32-byte chunks; the first is copied from the output split at the literals' end, whose history's last `offset` bytes provably hold it, so it needs no bounds check |
 | match, 16 <= offset < 32 | 16-byte chunks |
-| match, offset < 16, `Shuffle` | `PERIOD[offset]` spreads the period over a `u8x16`; `ROTATE[offset]` turns each chunk's vector into the next's |
+| match, offset < 16, `Shuffle` | the first 16 bytes as `Scalar` (offset spreading, then one 8-byte chunk); a longer match loads those 16 bytes as a `u8x16` and `ROTATE[offset]` turns each chunk's vector into the next's |
 | match, offset < 16, `Scalar` | the reference's offset spreading (`dec32table`/`dec64table`), then 8-byte chunks |
+| end of a fixed output, match not overlapping what it writes | `copy_short` for literals and match: up to 32 bytes as two overlapping chunks of 16, 8, 4 or 2 bytes, `memcpy` beyond |
 | end of buffer | `execute_exactly`: exact literal copy, `exact_match` doubling copies |
+
+The source of a short-offset match was usually written by the sequence
+just before it. An 8-byte load can take those bytes from one pending
+store; a 16-byte load of the same place spans two stores and waits until
+both have left the store buffer. Most such matches end within 16 bytes,
+so `Shuffle` starts with the 8-byte steps and uses its vector only for
+the rest of a long match, where one such wait is spread over many chunks.
+Against a 16-byte load at the start of every such match this takes 2-7%
+fewer cycles on column buffers (integers, decimals, offsets) and 2-5%
+fewer on text and CSV, with 2-4% fewer instructions (Threadripper PRO
+3975WX, AVX2, 2026-12-04; `decompress-frames/columns` in
+`benches/decompress.rs`).
 
 Fast copies write up to `WILDCOPY_OVERLENGTH` (32) bytes past a sequence
 and read as far past its source; the executor uses them only when the
@@ -462,13 +601,69 @@ valid index.
 
 ### Dictionaries
 
-A dictionary adds nothing to the per-sequence fast path. Its content is
-not copied into the output: `Executor` carries it as a slice that only the
-cold `execute_exactly` reads. The fast path's test is the one it always
-had, `offset > lit_end || offset > window`; a sequence failing it, which
-without a dictionary is always an error, now calls `execute_exactly`,
-which reports the error or, with a dictionary, copies the match's head
-from the dictionary's tail and the rest from the output. The dictionary's
+A dictionary adds nothing to the per-sequence fast path, the stretch. Its
+content is not copied into the output: `Executor` carries it as a slice.
+The stretch's test is the one the fast path always had,
+`offset > lit_end || offset > window`; a sequence failing it ends the
+stretch. The loop of `Executor::run` then executes it, and the sequences
+it decodes itself, through `Executor::execute_here`:
+
+```mermaid
+flowchart TD
+    Seq[sequence] --> Has{dictionary?}
+    Has -->|no| End
+    Has -->|yes| In{"match starts before the output, inside the dictionary, and ends 32 bytes or more before its end; output and literals have 32 bytes of room"}
+    In -->|yes| Chunks[copy_from_dictionary: literals in chunks, then the match in chunks from the dictionary]
+    In -->|no| End{"GROW = false, the sequence ends within 32 bytes of the output's end and inside it, and its match is all in the dictionary or all in the output, at an offset of its length or more"}
+    End -->|yes| Short["copy_at_the_end: copy_short for the literals and for the match"]
+    End -->|no| Exe[Executor::execute]
+    Exe -->|"offset > lit_end or > window, or no room"| Exact[execute_exactly, cold: errors; head of the match from the dictionary's tail, the rest from the output]
+    Exe -->|else| Wild[wildcopies within the output]
+```
+
+`copy_from_dictionary` is `copy::wildcopy_literals` twice, the second
+time with the dictionary as the source: a match that lies in the
+dictionary cannot overlap the output, so it is copied as literals are.
+The 32 bytes of the dictionary after the match stand for the overlength
+that the literal buffer has after its literals. Anything else is left to
+`execute`, with nothing written: a match that ends within 32 bytes of
+the dictionary's end or crosses into the output, an offset beyond the
+dictionary, a sequence without room for the overlength. Those reach
+`execute_exactly` as before, which reports the error or copies the
+match's head from the dictionary's tail and the rest from the output.
+
+The test is apart from `execute`, not a branch inside it, because the
+stretch must compile as if it did not exist: as a branch of `execute`
+that a constant turned off in the stretch, it still left the stretch
+with 2122M instructions for 40 passes over the column buffers where it
+has 1970M, and column buffers decoded 6% slower.
+
+Small frames with a dictionary hold little but such matches: the
+thousand records below have some 8 sequences each, nearly all of them
+into the dictionary, and `execute_exactly` with its two `memcpy` calls
+took a third of the instructions their sequences cost. On an i9-13900K
+(AVX2, pinned, 2026-12-15), the minimum of 2000 passes over the thousand
+frames: 229 us before, 200 us now, 161 us for zstd 1.6.0; 2410M
+instructions for 400 passes before, 2210M now, 1973M for the reference.
+Extending the test to matches that end within 32 bytes of the
+dictionary's end, with an exact copy in line, changed nothing (200 us)
+and was not kept.
+
+`copy_at_the_end` is for the end of an output that does not grow. The
+one-shot decoder cuts each frame's output to its declared size, since
+the caller is promised that nothing after it is written, so the last
+sequences of every frame lack the room the chunked copies need: two or
+three of the eight in a record of 120 bytes. They went to
+`execute_exactly`, 78 instructions and two `memcpy` calls each time,
+130 in all. A sequence whose match does not overlap what it writes,
+because it lies in the dictionary or at an offset of its length or more,
+is now copied in line by `copy::copy_short`: up to 32 bytes as two
+chunks that overlap, of 16, 8, 4 or 2 bytes, which is what `memcpy` does
+once it has been called. Whatever else, or anything invalid, is left to
+`execute` and `execute_exactly` as before, with nothing written. The
+thousand records with a dictionary decode in 188 us where they took 200
+(2154M instructions for 400 passes where they took 2210M); frames
+without a dictionary and large frames are unchanged. The dictionary's
 tables are picked once per block (`TableSlot::get`), and its repeat
 offsets once per frame. The index bounds above are unchanged: the cut
 output still starts at the history's first byte or a window before the

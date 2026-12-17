@@ -251,9 +251,11 @@ graph LR
 ## Streaming state machine
 
 `core::stream::Stream` is a resumable parser over arbitrary input pieces.
-Every header, and each block's whole content (at most 128 KiB), is
-collected in a scratch buffer before it is acted on, so the parsers below it
-never see partial data and never need to suspend.
+Every header is collected in a scratch buffer before it is acted on, and
+so is the content of a block (at most 128 KiB) that arrives in pieces, so
+the parsers below it never see partial data and never need to suspend. A
+block whose content is all in the call's input is decoded where it lies,
+without that copy.
 
 ```mermaid
 stateDiagram-v2
@@ -330,10 +332,10 @@ sequenceDiagram
         alt output still pending
             S-->>C: NeedsOutput
         end
-        S->>S: fill scratch for the current state
-        alt block content complete
+        S->>S: fill scratch for the current state; a block's content only if the input does not hold all of it
+        alt block content complete, in the input or in the scratch
             S->>H: prepare(window, block_max): compact if past window + slack, ensure room
-            S->>F: decode_block(backend, header, scratch, buffer, start)
+            S->>F: decode_block(backend, header, content, buffer, start)
             F->>B: raw / RLE / literals + sequences (SIMD dispatch)
             B-->>F: end of the block's output
             S->>H: commit(end)
@@ -703,6 +705,18 @@ stateDiagram-v2
   views its own bytes with the `DecodeParts` it parsed when it was built.
 - **Speed.** Text at levels 1-3 decodes about 1.1x slower than the
   reference; see [decoder fast paths](decoder-performance.md#known-gaps).
+- **Streaming copies.** A session regenerates every block in `History`
+  and copies it to the caller's output. The reference does the same, but
+  decodes a frame straight into the output when all of it is in the
+  call's input and its declared size fits (`ZSTD_decompressStream`'s
+  single-pass shortcut); there is no such path here. On 64 frames of
+  64 KiB fed 64 KiB at a time into a 128 KiB buffer the reference takes
+  3725 us and a session 3823 (i9-13900K, 2026-12-15). A trial of such a
+  path took 3802, and 1214 us where a session takes 1220 on a thousand
+  120-byte frames (reference: 1224): a session goes on to the next frame
+  within one call, so only a frame that still finds room in the output
+  can take it, and the copy it saves is small next to the decoding. It
+  was not kept.
 - **Memory.** The streaming history can reach twice the window plus
   128 KiB, where the reference keeps about one window plus two blocks; a
   ring buffer would close the gap. Allocation follows the output actually

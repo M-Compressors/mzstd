@@ -10,8 +10,8 @@ use super::cdict::TableLoad;
 use super::fast::{DictBytes, rep_index_ok, tags_match, write_tagged_index};
 use super::match_state::{BlockInput, DictMatchState, MatchState};
 use super::mem::{
-    count_at_simd, count_slices_simd, hash_ptr, hash_word, load32, load64, matches32,
-    matches32_branchy, matches64, matches64_branchy, prefetch_l1, try_load64,
+    count_at_simd, count_behind_simd, count_slices_simd, hash_ptr, hash_word, load32, load64,
+    matches32, matches32_branchy, matches64, matches64_branchy, prefetch_l1, try_load64,
 };
 use super::params::SHORT_CACHE_TAG_BITS;
 use super::seq_store::{SeqStore, offset_to_offbase, repcode_to_offbase};
@@ -278,6 +278,30 @@ struct Scan<'a> {
     h_bits_s: u32,
 }
 
+/// The most history and block, in bytes, for which a match's end does not
+/// hint at its candidates ([`Slots::ahead`]): that little was read moments
+/// ago and is still in the cache, so the hints only cost their
+/// instructions. Frames of 64 KiB with a sequence every eight bytes
+/// (columns of integers) took 5% longer with them.
+const PREFETCH_MIN_HISTORY: usize = 1 << 17;
+
+/// The offset in `src` (`len` bytes from window index `base` on) that a
+/// match's end hints at for the table entry `index`: the candidate's, or
+/// `fallback` when the candidate is not inside `src`.
+///
+/// A context that is reused keeps its tables while indices continue, so an
+/// entry may be an index below `base`, left by an earlier frame. Such an
+/// entry wraps to an offset near 4 GiB, and a hint at it walks the page
+/// tables for an address that is rarely mapped: with one frame per 64 KiB
+/// buffer most entries are stale, and the `dfast` search took 20% longer.
+/// The caller passes the position it is about to read as `fallback`, which
+/// costs a select and hints at nothing new.
+#[inline(always)]
+fn hint_offset(index: u32, base: u32, len: usize, fallback: usize) -> usize {
+    let at = index.wrapping_sub(base) as usize;
+    core::hint::select_unpredictable(at < len, at, fallback)
+}
+
 /// The two hash tables of a `dfast` search as cells, with their widths:
 /// `HL` and `HS` when compiled in (non-zero), else `h_bits_l` and
 /// `h_bits_s`.
@@ -323,17 +347,20 @@ impl<'t, const MLS: u32, const HL: u32, const HS: u32> Slots<'t, MLS, HL, HS> {
     /// After a match the search goes on from where it ends: these are loaded
     /// there before the match's backward extension and its store, so the
     /// next search's loads wait neither for the catch-up loop nor for the
-    /// store's branches (2-3% less time on text).
+    /// store's branches (2-3% less time on text). The hints go to
+    /// candidates inside `src` only ([`hint_offset`]), and only past
+    /// [`PREFETCH_MIN_HISTORY`].
     #[inline(always)]
     fn ahead(self, src: &[u8], base: u32, p: usize) -> Option<(u64, &'t Cell<u32>)> {
         let word = try_load64(src, p)?;
         let slot = self.long(word);
         // Only with the default widths: the run-time widths serve the
         // small inputs, whose tables stay in L1 (tiny text at level 3 took
-        // 4% longer with the prefetches).
-        if HL != 0 {
-            prefetch_l1(src, slot.get().wrapping_sub(base) as usize);
-            prefetch_l1(src, self.small(word).get().wrapping_sub(base) as usize);
+        // 4% longer with the prefetches). The default widths also serve
+        // inputs of one block or less, which stay in the cache as well.
+        if HL != 0 && src.len() > PREFETCH_MIN_HISTORY {
+            prefetch_l1(src, hint_offset(slot.get(), base, src.len(), p));
+            prefetch_l1(src, hint_offset(self.small(word).get(), base, src.len(), p));
         }
         Some((word, slot))
     }
@@ -411,12 +438,16 @@ fn compress_scan<
 
     let index = |p: usize| p as u32 + base;
     let read32 = |p: usize| load32(src, p);
-    // The first word is compared inline (`count_at_simd`), without the two
-    // slices the full count builds. With the loop inlined into
-    // `compress_block_mls` this took 3-6% longer on text; since the
-    // compiled-in widths moved the loop into its own function it saves
-    // 1-3% (i7-13700KF, 2026-10-18).
-    let count = |a: usize, b: usize| count_at_simd(simd, src, a, b);
+    // The first two words are compared inline (`count_behind_simd`: every
+    // match here lies behind its position), without the two slices the
+    // full count builds. With the loop inlined into `compress_block_mls`
+    // one inline word took 3-6% longer on text; since the compiled-in
+    // widths moved the loop into its own function it saves 1-3%
+    // (i7-13700KF, 2026-10-18). The second word keeps matches of 9 to 16
+    // bytes, which columns of integers and decimals are made of, out of
+    // the out-of-line scan: 3-5% less time on them, 1% on text
+    // (Threadripper PRO 3975WX, 2026-12-04).
+    let count = |a: usize, b: usize| count_behind_simd(simd, src, a, b);
     let long_matches = |history: &[u8], at: u32, word: u64| {
         if BRANCHY {
             matches64_branchy(history, at, word)
@@ -1261,6 +1292,58 @@ mod tests {
                     shared.sequences(),
                     "{anchor} {lit_length}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn hints_stay_inside_the_searched_bytes() {
+        let (base, len, fallback) = (1000u32, 500usize, 77usize);
+        // A candidate inside the searched bytes is hinted at.
+        assert_eq!(hint_offset(1000, base, len, fallback), 0);
+        assert_eq!(hint_offset(1499, base, len, fallback), 499);
+        // One past the end, an entry an earlier frame left below `base`
+        // and an empty slot all hint at the fallback.
+        assert_eq!(hint_offset(1500, base, len, fallback), fallback);
+        assert_eq!(hint_offset(999, base, len, fallback), fallback);
+        assert_eq!(hint_offset(0, base, len, fallback), fallback);
+        assert_eq!(hint_offset(u32::MAX, base, len, fallback), fallback);
+    }
+
+    #[test]
+    fn column_buffers_through_one_context_compress_like_the_reference() {
+        // One frame per buffer through a single context, as a columnar
+        // writer compresses: the tables keep the earlier frames' entries
+        // (stale candidates and hints), and the matches are 5 to 16 bytes
+        // long, a sequence every 8 or 16 bytes.
+        let buffers = corpus::columns(3, 21);
+        for level in [3, 4] {
+            let requested = RequestedParams {
+                compression_level: level,
+                ..RequestedParams::default()
+            };
+            let expected: alloc::vec::Vec<_> = buffers
+                .iter()
+                .map(|buffer| oracle::compress(buffer, level))
+                .collect();
+            for backend in Backend::available() {
+                let mut engine = Engine::with_backend(backend);
+                for (at, (buffer, expected)) in buffers.iter().zip(&expected).enumerate() {
+                    let mut dst = vec![0u8; compress_bound(buffer.len()).expect("bound")];
+                    let size = compress_once_into(
+                        &mut engine,
+                        &requested,
+                        None,
+                        buffer,
+                        at as u64 + 1,
+                        &mut dst,
+                    )
+                    .expect("compresses");
+                    assert!(
+                        dst[..size] == expected[..],
+                        "{backend} level {level} buffer {at}"
+                    );
+                }
             }
         }
     }

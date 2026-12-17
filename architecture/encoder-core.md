@@ -712,8 +712,14 @@ reference's templates are:
   `ip1 + 128` whenever the step grows (`mem::prefetch_l1`, through the
   `branches` crate). The reference's per-position `ip + 256` on aarch64
   is not ported: it measured 1-4% slower on the M5;
-- dfast's loops call `mem::count_at_simd`, whose first-word test is
-  always inlined; the 128-byte scan behind it stays out of line. Its
+- dfast's prefix loop calls `mem::count_behind_simd`, whose tests of the
+  first two words are always inlined (every match there lies behind its
+  position, so one range test covers both sides); its dictionary loops
+  call `mem::count_at_simd`, with one inlined word. The 128-byte scan
+  behind them stays out of line. With one inlined word, a match of 9 to
+  16 bytes paid for the call and the scan's set-up: columns of 64-bit
+  integers and 128-bit decimals, whose matches are the zero bytes of one
+  value, spent 5% of the level 3 instructions there. Its
   repeat offsets are `usize` inside the scan, which saves LLVM a second
   copy of the first one. Its hash slots come from `Slots::{long, small}`
   (always inlined, widths as const generics): closures that LLVM left out
@@ -727,7 +733,20 @@ reference's templates are:
   The load succeeding is the reference's `ip <= ilimit` test, also after
   each immediate repcode. The kernel is bound by the latency after each
   mispredicted match: this took its work off the next search's load chain
-  and made text 2-3% faster with 2% more instructions;
+  and made text 2-3% faster with 2% more instructions. The two hints go
+  to candidates inside the searched bytes only (`hint_offset`): a reused
+  context keeps its tables while indices continue, so an entry may be an
+  index below the prefix, left by an earlier frame, which wraps to an
+  offset near 4 GiB. A hint at it walks the page tables for an address
+  that is rarely mapped; such an entry hints at the position being read
+  instead. And they are left out while the history and block are at most
+  128 KiB (`PREFETCH_MIN_HISTORY`), which is still in the cache. Both
+  matter where one context writes a frame per small buffer, as a columnar
+  writer does (Arrow IPC, a spill file: a frame per column buffer of 32
+  to 128 KiB), since most entries are then stale: on the buffers of
+  DataFusion's spill benchmark the level 3 search took 20% fewer cycles
+  without the stray hints, and 5% fewer again without any (Threadripper
+  PRO 3975WX, 2026-12-04; `frames/columns` in `benches/compress.rs`);
 - fast's prefix loop switches to branches (`BRANCHY`,
   `mem::matches32_branchy`: is the word inside the history, then does it
   equal the probed word) for a block whose history before it is at least

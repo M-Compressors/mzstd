@@ -9,7 +9,9 @@
 //! `DecoderSession` 64 KiB of input at a time, through `process` and
 //! through `process_uninit`. A dictionary group decodes small records compressed with a
 //! trained dictionary, each decoder holding the dictionary already parsed,
-//! and a small-frame group the same records compressed without one.
+//! and a small-frame group the same records compressed without one. A
+//! column group decodes one frame per column buffer, where nearly every
+//! match is short and close.
 
 use hotpath::criterion::{
     BenchmarkId, Config, Criterion, Throughput, criterion_group, criterion_main,
@@ -249,9 +251,53 @@ fn dictionary(c: &mut Criterion) {
     group.finish();
 }
 
+/// One frame per column buffer through one reused context, as a columnar
+/// reader (Arrow IPC, a spill file) decodes: integers, decimals and offsets
+/// whose high zero bytes give a match of 3 to 15 bytes at offset 4, 8 or 16
+/// in nearly every value.
+fn column_frames(c: &mut Criterion) {
+    let buffers = corpus::columns(16, 4);
+    let total: usize = buffers.iter().map(Vec::len).sum();
+    let longest = buffers.iter().map(Vec::len).max().expect("buffers");
+    let frames: Vec<Vec<u8>> = buffers
+        .iter()
+        .map(|buffer| oracle::compress2(buffer, &Params::level(3)).expect("reference"))
+        .collect();
+    let mut ours = Decompressor::default();
+    let mut theirs = oracle::Decoder::new();
+    let mut output = vec![0u8; longest];
+    for (buffer, frame) in buffers.iter().zip(&frames) {
+        let written = ours
+            .decompress_to_slice(frame, &mut output)
+            .expect("decodes");
+        assert_eq!(output[..written], buffer[..]);
+    }
+    let size: usize = frames.iter().map(Vec::len).sum();
+    println!("columns: {total} -> {size} bytes");
+
+    let mut group = c.benchmark_group("decompress-frames/columns");
+    group.throughput(Throughput::Bytes(total as u64));
+    group.bench_function("mzstd", |b| {
+        b.iter(|| {
+            for frame in &frames {
+                ours.decompress_to_slice(black_box(frame), &mut output)
+                    .expect("decodes");
+            }
+        });
+    });
+    group.bench_function("zstd", |b| {
+        b.iter(|| {
+            for frame in &frames {
+                theirs.decompress_into(black_box(frame), &mut output);
+            }
+        });
+    });
+    group.finish();
+}
+
 criterion_group! {
     name = benches;
     config = Config::default().sample_size(10);
-    targets = one_shot, streaming, dictionary
+    targets = one_shot, streaming, dictionary, column_frames
 }
 criterion_main!(benches);

@@ -82,6 +82,41 @@ pub fn binary(len: usize, seed: u64) -> Vec<u8> {
     out
 }
 
+/// Column buffers as a columnar writer (Arrow IPC, a spill file) hands them
+/// to a codec, one frame each: `rounds` times a 64 KiB buffer of ascending
+/// 64-bit keys, one of small random 64-bit values, a 128 KiB buffer of
+/// small 128-bit decimals and a 32 KiB buffer of ascending 32-bit offsets,
+/// all little-endian. Each value repeats the high zero bytes of the one
+/// before it, so there is a short match every 4, 8 or 16 bytes.
+pub fn columns(rounds: usize, seed: u64) -> Vec<Vec<u8>> {
+    const ROWS: usize = 8192;
+    let mut rng = Rng::new(seed);
+    let mut key = 400_000u64;
+    let mut offset = 0u32;
+    let mut out = Vec::with_capacity(rounds * 4);
+    for _ in 0..rounds {
+        let mut keys = Vec::with_capacity(ROWS * 8);
+        let mut values = Vec::with_capacity(ROWS * 8);
+        let mut decimals = Vec::with_capacity(ROWS * 16);
+        let mut offsets = Vec::with_capacity(ROWS * 4);
+        for _ in 0..ROWS {
+            let r = rng.next_u64();
+            key += if r.is_multiple_of(20) {
+                2 + (r >> 8) % 8
+            } else {
+                1
+            };
+            keys.extend_from_slice(&key.to_le_bytes());
+            values.extend_from_slice(&(1_000 + (r >> 16) % 99_000).to_le_bytes());
+            decimals.extend_from_slice(&u128::from(1_000 + (r >> 32) % 99_000).to_le_bytes());
+            offset += 5 + ((r >> 48) % 20) as u32;
+            offsets.extend_from_slice(&offset.to_le_bytes());
+        }
+        out.extend([keys, values, decimals, offsets]);
+    }
+    out
+}
+
 /// Blocks of different character, so statistics change mid-input.
 pub fn mixed(len: usize, seed: u64) -> Vec<u8> {
     let mut out = Vec::with_capacity(len);

@@ -213,7 +213,7 @@ flowchart TD
     Simd --> K1["compressor::core::opt_count: u8x16/32/64 match-length scans"]
     Simd --> K2["compressor::core::lazy::row: tag masks, NEON kernel!"]
     Simd --> K3["decompressor::core::copy: shuffle wildcopy"]
-    K3 --> K4["decompressor::core::sequences: execution at fixed and growing output edges"]
+    K3 --> K4["decompressor::core::sequences: execution at fixed and growing output edges, at the end of an output of the block's size, and in stretches with dictionary matches and errors"]
     Buf --> B1["compressor::core::output: UninitOutput"]
     Buf --> B2["decompressor::core::stream: decode_to_uninit output"]
     B1 --> B3["tests/compressor_api.rs, tests/compressor_target_block.rs: compress_to_uninit end to end"]

@@ -9,6 +9,8 @@
 //! page-sized and block-sized outputs through `process` and `process_uninit`,
 //! as a web server's response filter does, and times `compress_to_uninit`.
 //!
+//! A column group compresses one frame per column buffer with one context.
+//!
 //! Inputs: zstd's own compression regression files (text-like HTTP headers,
 //! long literal and match lengths), synthetic text and structured binary,
 //! random bytes, and a 64-byte prefix that isolates per-call cost.
@@ -319,9 +321,64 @@ fn target_block(c: &mut Criterion) {
     }
 }
 
+/// One frame per column buffer through one reused context, as a columnar
+/// writer (Arrow IPC, a spill file) compresses: buffers of 32 to 128 KiB
+/// with a short match every few bytes, and tables that still hold the
+/// frames before.
+fn column_frames(c: &mut Criterion) {
+    let buffers = corpus::columns(16, 4);
+    let total: usize = buffers.iter().map(Vec::len).sum();
+    let bound = buffers
+        .iter()
+        .map(|buffer| Compressor::max_compressed_size(buffer.len()).expect("a bound"))
+        .max()
+        .expect("buffers");
+    let mut out = vec![0u8; bound];
+    for level in [1, 3] {
+        let params = Params::level(level);
+        let mut mzstd = encoder(level);
+        let mut size = 0;
+        for buffer in &buffers {
+            let written = mzstd
+                .compress_to_slice(buffer, &mut out)
+                .expect("compresses");
+            let theirs = oracle::compress2(buffer, &params).expect("reference");
+            assert_eq!(out[..written], theirs[..], "level {level}");
+            size += written;
+        }
+        println!(
+            "columns level {level}: {total} -> {size} bytes ({:.4})",
+            size as f64 / total as f64
+        );
+
+        let mut group = c.benchmark_group("frames/columns");
+        group.throughput(Throughput::Bytes(total as u64));
+        group.bench_function(BenchmarkId::new("mzstd", level), |b| {
+            b.iter(|| {
+                for buffer in &buffers {
+                    black_box(
+                        mzstd
+                            .compress_to_slice(black_box(buffer), &mut out)
+                            .expect("compresses"),
+                    );
+                }
+            });
+        });
+        let mut cctx = oracle::Encoder::new(&params);
+        group.bench_function(BenchmarkId::new("zstd", level), |b| {
+            b.iter(|| {
+                for buffer in &buffers {
+                    black_box(cctx.compress_into(black_box(buffer), &mut out));
+                }
+            });
+        });
+        group.finish();
+    }
+}
+
 criterion_group! {
     name = benches;
     config = Config::default().sample_size(10);
-    targets = compress, streaming, uninit_output, target_block
+    targets = compress, streaming, uninit_output, target_block, column_frames
 }
 criterion_main!(benches);

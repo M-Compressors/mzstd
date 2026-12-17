@@ -39,7 +39,8 @@ run() {
 
 # Vector kernels: the match-length scans of the optimal parser and LDM, the
 # row match finder's tag masks, and the decoder's shuffle wildcopy, alone
-# and inside sequence execution at the edges of fixed and growing outputs.
+# and inside sequence execution at the edges of fixed and growing outputs
+# and in stretches of sequences.
 run --lib \
     compressor::core::opt_count::tests::windows_agree_with_a_byte_scan_on_every_backend \
     compressor::core::opt_count::tests::segment_counts_stop_at_the_limit \
@@ -53,7 +54,11 @@ run --lib \
     compressor::core::lazy::row::tests::a_single_matching_slot_is_found_from_every_head \
     decompressor::core::copy::tests::wildcopied_matches_equal_byte_copies_for_every_offset_and_mode \
     decompressor::core::sequences::tests::long_sequences_execute_alike_however_the_output_grows \
-    decompressor::core::sequences::tests::outputs_that_stop_growing_short_of_the_overlength_execute_exactly
+    decompressor::core::sequences::tests::outputs_that_stop_growing_short_of_the_overlength_execute_exactly \
+    decompressor::core::sequences::tests::stretches_of_sequences_execute_like_single_ones \
+    decompressor::core::sequences::tests::matches_into_a_dictionary_are_copied_in_chunks_or_exactly \
+    decompressor::core::sequences::tests::sequences_at_the_end_of_a_fixed_output_are_copied_exactly \
+    decompressor::core::sequences::tests::stretches_report_bad_offsets_and_missing_literals
 
 # BorrowedBuf: the encoder's zeroed-ahead destination and the decoder's
 # one-shot output, zeroed on demand within a block and a frame.

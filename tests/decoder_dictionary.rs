@@ -236,6 +236,40 @@ fn raw_dictionary_frames_decode_at_every_level() {
     }
 }
 
+/// Pieces of the dictionary between a few fresh bytes: most sequences of
+/// the first blocks reach into the dictionary, in bitstreams long enough
+/// for the decoder's stretches of sequences, which such a sequence ends.
+#[test]
+fn matches_into_the_dictionary_among_others_decode_at_every_level() {
+    let bytes = raw_text();
+    let dictionary = Arc::new(DecodeDictionary::try_from(bytes).expect("raw"));
+    let reference = Dictionary::auto(bytes);
+    for (size, seed) in [(3_000usize, 31u64), (40_000, 32), (300_000, 33)] {
+        let mut rng = Rng::new(seed);
+        let mut input = Vec::with_capacity(size + 256);
+        while input.len() < size {
+            let length = 8 + rng.below(120);
+            let from = rng.below(bytes.len() - length);
+            input.extend_from_slice(&bytes[from..from + length]);
+            for _ in 0..rng.below(6) {
+                input.push(rng.next_u64() as u8);
+            }
+            // Now and then a piece of the input itself, so that matches
+            // inside the output come between the ones that leave it.
+            if rng.below(4) == 0 && input.len() > 64 {
+                let length = 5 + rng.below(40);
+                let from = rng.below(input.len() - length);
+                input.extend_from_within(from..from + length);
+            }
+        }
+        for level in levels() {
+            let frame = compress(&input, &reference, level, &[]);
+            let label = format!("pieces, level {level}, {} bytes", input.len());
+            assert_decodes(&dictionary, &frame, &input, &label);
+        }
+    }
+}
+
 #[test]
 fn attached_copied_and_loaded_dictionaries_decode_alike() {
     let bytes = trained();

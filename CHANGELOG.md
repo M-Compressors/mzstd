@@ -2,6 +2,67 @@
 
 ## Unreleased
 
+- **Streaming decodes a block from the caller's input.** A session used
+  to copy every block's content into its scratch buffer first; it now
+  does so only for a block that arrives in pieces, and decodes one that
+  is all in the call's input where it lies. Results are unchanged.
+  Streaming 64 KiB at a time takes 0.5-1.2% less time (4 MiB of mixed
+  data: 2729 us where it took 2762; zstd 1.6.0: 2767; i9-13900K).
+- **Small frames decode faster.** A block's Huffman tree description is
+  now read by code compiled for the selected SIMD level
+  (`HuffmanTable::read_on`: BMI2 bit reads, 32-byte row stores), the
+  weight decoder refills in line near the start of its stream, where most
+  of a short stream's refills are, and its last loop keeps both FSE states
+  in registers. Output and errors are unchanged. A thousand 120-byte
+  records, one frame each, decode in 1207 us where they took 1300 (zstd
+  1.6.0: 1190; i9-13900K, AVX2).
+- **Small frames with a dictionary decode faster.** A match that lies
+  inside the dictionary, 32 bytes or more before its end, is now copied in
+  chunks like literals (`Executor::copy_from_dictionary`); it used to take
+  the cold exact path with two `memcpy` calls, and such frames hold little
+  else. Output and errors are unchanged. A thousand 120-byte records with
+  a trained dictionary decode in 200 us where they took 229 (zstd 1.6.0:
+  161; i9-13900K, AVX2). The last sequences of a frame decoded into a
+  slice, which lack the room for chunked copies because the frame's
+  output ends there, are copied in line as well
+  (`Executor::copy_at_the_end`, `copy::copy_short`) when their match does
+  not overlap what it writes: 188 us for the same records.
+- **Decoding sequences is faster.** A block of 16 sequences or more is
+  now decoded and executed in a loop of its own
+  (`Executor::run_stretch`): a separate function that works on copies of
+  the decoder's state, carries table rows in place of states, and holds
+  no call, not even for the refills near the start of the bitstream
+  (`BitContainer::reload_in_line`). The old loop stored its bit container
+  and FSE states for every sequence, because they shared a struct with
+  the repeat offsets, which are indexed by a value from the stream; it
+  remains for small blocks, with the same refills. Output and errors are
+  unchanged. Decoding takes 10% less time on column buffers, 8-10% less
+  on text, 7% less on a 1 MiB binary and 6% less on small frames with a
+  dictionary (i9-13900K, AVX2); on the columns it now takes 1% longer
+  than zstd 1.6.0 does, where it took 13% longer.
+- **Decoding is faster where matches are short and close**, as in columns
+  of integers and other fixed-width records. A match with an offset below
+  16 used to start with a 16-byte load of bytes the sequence before it had
+  just stored, which waits for those stores. Its first 16 bytes are now
+  copied in the reference's 8-byte steps (`ZSTD_overlapCopy8`), and only a
+  longer match goes on with the rotating period vector. Output is
+  unchanged. Decoding takes 2-7% fewer cycles on column buffers and
+  2-5% fewer on text and CSV (Threadripper PRO 3975WX, AVX2).
+  `benches/decompress.rs` gains the `decompress-frames/columns` group.
+- **Level 3 and 4 are faster where one context writes many small frames.**
+  After a match, the `dfast` search hints the processor at the next
+  position's two candidates. A reused context keeps its tables, so a
+  candidate may be an index an earlier frame left behind, and the hint
+  then went to an address about 4 GiB past the input, which costs a walk
+  of the page tables each time. Hints now go to candidates inside the
+  input only, and not at all while the history is at most 128 KiB. Matches
+  of 9 to 16 bytes are also counted inline. Frames are unchanged. With one
+  frame per column buffer (Arrow IPC, a spill file), as on the buffers of
+  DataFusion's spill benchmark, level 3 takes 5-9% less time
+  (i9-13900K, AVX2); whole text and CSV files take 0.5-1.2% more, for the
+  test before a hint. `benches/compress.rs` gains the `frames/columns`
+  group and `zstd_ffi::corpus::columns`.
+
 ## [v0.2.18](https://github.com/M-Compressors/mzstd/releases/tag/v0.2.18) - 2026-12-17
 
 - Update the optional `hotpath` profiling dependency to 0.34.0.
