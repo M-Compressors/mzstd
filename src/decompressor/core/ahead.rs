@@ -28,6 +28,22 @@ const LINE: usize = 64;
 /// levels 1, 8 and 19, 2026-11-08).
 const LINES: usize = 2;
 
+/// Prefetches the cache line at `line`, which will be written.
+///
+/// On x86-64 this is a read prefetch into L1 (`prefetcht0`), as
+/// `branches::prefetch_write_data` is inline assembly there.
+#[inline(always)]
+fn prefetch_line(line: *const u8) {
+    #[cfg(all(target_arch = "x86_64", not(miri)))]
+    branches::prefetch_read_data::<u8, 0>(line);
+    #[cfg(all(not(target_arch = "x86_64"), not(miri)))]
+    branches::prefetch_write_data::<u8, 0>(line);
+    // Miri cannot run a hint's inline assembly; a hint changes nothing it
+    // could check.
+    #[cfg(miri)]
+    let _ = line;
+}
+
 /// The addresses of the bytes a later block will write that are not yet
 /// prefetched, as a cursor that advances a cache line at a time.
 ///
@@ -53,12 +69,7 @@ pub(crate) struct WriteAhead {
 /// nothing.
 #[inline(always)]
 pub(crate) fn prefetch_write(out: &[u8], at: usize) {
-    // Miri cannot run the hint's inline assembly; a hint changes nothing
-    // it could check.
-    #[cfg(not(miri))]
-    branches::prefetch_write_data::<u8, 0>(out.as_ptr().wrapping_add(at));
-    #[cfg(miri)]
-    let _ = (out, at);
+    prefetch_line(out.as_ptr().wrapping_add(at));
 }
 
 impl WriteAhead {
@@ -92,11 +103,8 @@ impl WriteAhead {
     #[inline(always)]
     pub(crate) fn step(&mut self) {
         if self.next < self.end {
-            // Miri cannot run the hint's inline assembly; a hint changes
-            // nothing it could check.
-            #[cfg(not(miri))]
             for line in 0..LINES {
-                branches::prefetch_write_data::<u8, 0>(self.next.wrapping_add(line * LINE));
+                prefetch_line(self.next.wrapping_add(line * LINE));
             }
             self.next = self.next.wrapping_add(LINES * LINE);
         }

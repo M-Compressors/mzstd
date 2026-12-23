@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **The decoder's output prefetch uses no inline assembly on x86-64.** It is
+  now `branches::prefetch_read_data`, a read prefetch into L1 (`prefetcht0`),
+  in place of `prefetchw`. Other targets are unchanged.
 - **Dependencies updated.** The workspace and fuzz lockfiles move to the
   latest compatible releases. `branches` (0.5.1 to 0.5.2) is the only direct
   dependency of the library that changes. The AFL package moves from `afl`

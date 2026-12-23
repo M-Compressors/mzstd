@@ -148,7 +148,7 @@ flowchart TD
     Avx -->|no| PairsFixed[build_pairs if stale; pair_rounds_fixed: one masked position per stream, streams 1-3 interleaved, stream 4 with the refills]
     Avx -->|yes| PairsSerial[build_pairs if stale; pair_rounds_lockstep: four streams step by step, atomic row loads, positions parked, each refill behind a branch]
     Fixed -->|no| Pairs[build_pairs if stale; pair_rounds: per-round windows, streams 1-3 interleaved, then stream 4]
-    Single -. one WriteAhead step per round .-> Ahead[prefetchw: next block's output]
+    Single -. one WriteAhead step per round .-> Ahead[prefetch: next block's output]
     SingleSeq -. one WriteAhead step per round .-> Ahead
     SingleSeq --> Back
     PairsFixed -. one WriteAhead step per round .-> Ahead
@@ -852,12 +852,12 @@ sequenceDiagram
     B->>H: decode_streams(..., ahead)
     loop every round
         H->>H: lookups and refills
-        H->>H: ahead.step(): prefetchw two lines, advance 128 bytes
+        H->>H: ahead.step(): prefetch two lines, advance 128 bytes
     end
     B->>B: sequences
     loop every sequence, while a whole room follows in a fixed output
         B->>B: literals and match copied
-        B->>B: prefetch_write(out, match end + 128 KiB): one prefetchw
+        B->>B: prefetch_write(out, match end + 128 KiB): one prefetch
     end
     S->>O: commit; next reserve zeroes lines already cached
 ```
@@ -877,9 +877,11 @@ block's literal decoding.
 
 `single_rounds`, `single_rounds_lockstep`, `pair_rounds_fixed` and
 `pair_rounds_lockstep` call `WriteAhead::step` once per round, until the range
-is covered. Each step gives two `prefetchw` hints and advances by 128 bytes.
-The hints are `branches::prefetch_write_data`, safe inline assembly. It does
-nothing on targets without such a hint, and nothing under Miri.
+is covered. Each step gives two prefetch hints and advances by 128 bytes. On
+x86-64 the hint is `branches::prefetch_read_data`, a read prefetch into L1
+(`prefetcht0`) with no inline assembly. Other targets use
+`branches::prefetch_write_data`, which does nothing on targets without such a
+hint. Under Miri there is no hint.
 
 The loops are bound by their lookup chains and leave memory bandwidth idle, so
 the misses overlap decoding. The next block's zeroing then finds the lines
@@ -891,7 +893,7 @@ pass `WriteAhead::NONE`.
 The literal loops cannot prefetch for a block whose literals are stored raw or
 as a run, or for one with few literals. The `--fast` levels store all literals
 raw. The fixed-output sequence loop therefore prefetches as well. After each
-sequence it executes, it gives one `prefetchw` of the byte `BLOCK_SIZE_MAX`
+sequence it executes, it gives one such prefetch of the byte `BLOCK_SIZE_MAX`
 (128 KiB) past the sequence's end (`ahead::prefetch_write`).
 
 The address is the loop's output position plus a constant, so it costs one
@@ -917,7 +919,7 @@ flowchart TD
     Block[SequenceTables::execute] --> Grows{output grows?}
     Grows -->|yes| G["Executor<true, false>: stops for the cold path"]
     Grows -->|no| Room{"room.ahead().covers(128 KiB)?"}
-    Room -->|yes| A["Executor<false, true>: prefetchw [out + match end + 128 KiB] per sequence"]
+    Room -->|yes| A["Executor<false, true>: prefetch [out + match end + 128 KiB] per sequence"]
     Room -->|no| N["Executor<false, false>: no hint"]
 ```
 
