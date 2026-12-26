@@ -390,7 +390,16 @@ sequenceDiagram
   These cases keep the vector path:
   - dictionary entry points
   - stores sized for three-byte matches
-  - partial blocks, until a store holds the destinations.
+  - partial blocks, until a store holds the destinations
+  - every block that LDM handles outside the optimal parser.
+
+  A cursor takes over the whole rest of its block. At most one cursor runs per
+  block, and only the trailing literals may follow it. `ldm::block_compress`
+  runs the finder once per segment and stores a long match after each one.
+  Therefore it first calls `SeqStore::keep_in_vectors`, which holds until
+  `reset`, and `compress_scan_adaptive` reads it through `may_use_cursor`.
+  Versions 0.2.14 to 0.2.19 did not have this rule. A second run replaced the
+  sequences of the first one, and the frame lost data (GHSA-5p53-vq4f-66pr).
 
   The promoted loop has its own `#[simd]` entry so the callback retains the
   selected target features. It scans with a local reborrow of the cursor
@@ -402,7 +411,9 @@ sequenceDiagram
 
 ```mermaid
 flowchart TD
-    Start[fast prefix block] --> Full{128 KiB and min match at least 4?}
+    Start[fast prefix block] --> Seg{cut into segments by LDM?}
+    Seg -->|yes| Vec
+    Seg -->|no| Full{128 KiB and min match at least 4?}
     Full -->|no| Vec[vector writer]
     Full -->|yes| Has{store has a FullBlock?}
     Has -->|yes| Direct[whole block on SeqCursor over it]
@@ -1286,8 +1297,9 @@ statistics change (see [Optimal parser](optimal-parser.md)).
 `ldm` is long distance matching. A gear rolling hash (`ldm_geartab`) samples
 positions, and a bucketed table stores them. Matches found far back become
 raw sequences that `block_compress` interleaves with the regular finder's
-output. LDM keeps its own window (`LdmState::window`) over the same segments.
-It takes the backend as an argument of `generate_sequences` and counts match
+output. The finder then runs several times per block, so the block's sequence
+store stays in its vectors (`SeqStore::keep_in_vectors`). LDM keeps its own
+window (`LdmState::window`) over the same segments. It takes the backend as an argument of `generate_sequences` and counts match
 lengths with the optimal parser's kernels (`opt_count`).
 
 ## Streaming

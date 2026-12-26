@@ -300,7 +300,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
 name = "mzstd"
-version = "0.2.19"
+version = "0.2.20"
 dependencies = [
  "borrowed-buf",
  "branches",
@@ -718,7 +718,7 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 
 [[package]]
 name = "zstd-ffi"
-version = "0.2.19"
+version = "0.2.20"
 dependencies = [
  "cc",
 ]

@@ -8,14 +8,14 @@ mzstd requires **Rust 1.89+**.
 ```sh
 cargo new zstd-demo
 cd zstd-demo
-cargo add mzstd@0.2.19
+cargo add mzstd@0.2.20
 ```
 
 Or add this to `Cargo.toml`:
 
 ```toml
 [dependencies]
-mzstd = "0.2.19"
+mzstd = "0.2.20"
 ```
 
 ## Compress and decompress

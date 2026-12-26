@@ -33,7 +33,7 @@ flowchart LR
 | Suite | What it establishes |
 | --- | --- |
 | `core::tests` | Levels 1 to 22 and -1, -2, -5, -100 and -131072 on the standard corpus match `ZSTD_compress2`. This exercises the pre-splitter, the post splitter, btultra2's first-block pass, and RLE and raw blocks. |
-| `core::advanced_tests` | Random advanced configurations match (300 per release run). `MZSTD_CASES` and `MZSTD_SEED` widen and vary the run. The configurations vary window, hash, chain and search logs, minimum match, target length, strategy, LDM parameters and frame flags. The suite also covers LDM sequences cut at block boundaries. |
+| `core::advanced_tests` | Random advanced configurations match (300 per release run). `MZSTD_CASES` and `MZSTD_SEED` widen and vary the run. The configurations vary window, hash, chain and search logs, minimum match, target length, strategy, LDM parameters and frame flags. The suite also covers LDM sequences cut at block boundaries, and dense blocks that LDM cuts into several finder runs. |
 | `core::stream_tests` | Streams match `ZSTD_compressStream2` for random chunk and flush schedules, pledged sizes and windows that wrap (extDict). They also match for small windows that select every hash-chain and binary-tree extDict finder. |
 | Stage unit tests | Histogram, FSE and Huffman tables, the bit writer, sequence codes, parameter tables and bounds, window updates and overflow correction, index reduction, and frame header layout. |
 | `tests/compressor_identity.rs` | The public API produces the reference's bytes for one-shot calls and sessions, including `Compressor::default`. |

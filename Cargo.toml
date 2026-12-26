@@ -170,7 +170,7 @@ resolver = "3"
 # release bumps `version` here and the `mzstd` entry of
 # `[workspace.dependencies]` together.
 [workspace.package]
-version = "0.2.19"
+version = "0.2.20"
 edition = "2024"
 rust-version = "1.89"
 license = "MIT OR Apache-2.0"
@@ -182,7 +182,7 @@ homepage = "https://m-compressors.github.io/mzstd/"
 # want them name the features they use.
 [workspace.dependencies.mzstd]
 path = "."
-version = "0.2.19"
+version = "0.2.20"
 default-features = false
 
 [workspace.dependencies.zstd-ffi]

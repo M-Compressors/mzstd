@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+## [v0.2.20](https://github.com/M-Compressors/mzstd/releases/tag/v0.2.20) - 2026-12-26
+
+- **Security: long distance matching with the `fast` strategy lost data
+  (GHSA-5p53-vq4f-66pr).** Versions 0.2.14 to 0.2.19 could write a corrupt
+  frame when `LongDistanceMatching::Enabled` was used with the `Fast`
+  strategy: negative levels, levels 1 and 2, or an explicit `Strategy::Fast`.
+  Long distance matching runs the finder several times per block, and a later
+  run replaced the sequences that an earlier one had stored in the full-block
+  destinations. Such a frame decoded to fewer bytes, or failed with an invalid
+  offset. A frame without a content size and a checksum, which is what
+  `Compressor::writer` writes by default, could decode short with no error.
+  These blocks now stay in the sequence store's vectors
+  (`SeqStore::keep_in_vectors`), and the frames are byte-identical to zstd
+  1.6.0 again. Automatic long distance matching is not affected, because it
+  starts only with the optimal parser. **Data that was compressed with an
+  affected version and configuration must be compressed again from its
+  source**: the missing bytes are not in the frame. Reported by @maschwenk.
 - **Dependencies updated.** The workspace and fuzz lockfiles move to the
   latest compatible releases. `branches` (0.5.1 to 0.5.2) is the only direct
   dependency of the library that changes. The AFL package moves from `afl`

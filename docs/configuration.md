@@ -79,11 +79,11 @@ The default features are `std`, `compression`, and `decompression`.
 
 | Configuration | Dependency |
 | --- | --- |
-| Default std encoder + decoder | `mzstd = "0.2.19"` |
-| Encoder only | `mzstd = { version = "0.2.19", default-features = false, features = ["std", "compression"] }` |
-| Decoder only | `mzstd = { version = "0.2.19", default-features = false, features = ["std", "decompression"] }` |
-| Framing containers | `mzstd = { version = "0.2.19", features = ["framed"] }` |
-| Alloc-backed codecs without std | `mzstd = { version = "0.2.19", default-features = false, features = ["no_std", "compression", "decompression"] }` |
+| Default std encoder + decoder | `mzstd = "0.2.20"` |
+| Encoder only | `mzstd = { version = "0.2.20", default-features = false, features = ["std", "compression"] }` |
+| Decoder only | `mzstd = { version = "0.2.20", default-features = false, features = ["std", "decompression"] }` |
+| Framing containers | `mzstd = { version = "0.2.20", features = ["framed"] }` |
+| Alloc-backed codecs without std | `mzstd = { version = "0.2.20", default-features = false, features = ["no_std", "compression", "decompression"] }` |
 
 | Feature | Default | Enables |
 | --- | --- | --- |

@@ -10,7 +10,7 @@ use std::io::{self, ErrorKind, Read, Write};
 use std::rc::Rc;
 
 use mzstd::io::FinishError;
-use mzstd::{Compressor, EncodeError, EncoderConfig, InputSize, Level};
+use mzstd::{Compressor, EncodeError, EncoderConfig, InputSize, Level, LongDistanceMatching};
 use zstd_ffi::corpus;
 use zstd_ffi::oracle::{self, Directive, Params};
 
@@ -563,4 +563,28 @@ fn readers_debug_output_names_the_adapter() {
     let debug = format!("{reader:?}");
     assert!(debug.starts_with("EncoderReader"), "{debug}");
     assert!(debug.contains("source_done: false"), "{debug}");
+}
+
+/// GHSA-5p53-vq4f-66pr: without a declared size or a checksum, a frame that
+/// lost sequences decoded to fewer bytes and reported nothing.
+#[test]
+fn written_frames_with_long_distance_matching_keep_every_byte() {
+    let text = corpus::text(400_000, 43);
+    let input = [&text[..], &text[70_000..150_000], &text[..200_000]].concat();
+    for level in [-5, -1, 1, 2, 3] {
+        let config = EncoderConfig::default()
+            .with_level(Level::try_from(level).unwrap())
+            .with_long_distance_matching(LongDistanceMatching::Enabled(Default::default()));
+        let mut compressor = Compressor::new(config).unwrap();
+        // The second frame starts with the buffers the first one left.
+        for frame in 0..2 {
+            let mut writer = compressor.writer(Vec::new(), Default::default());
+            writer.write_all(&input).unwrap();
+            let Ok(written) = writer.finish() else {
+                panic!("level {level}, frame {frame}: a Vec accepts every write");
+            };
+            let decoded = oracle::decompress(&written, input.len()).unwrap();
+            assert!(decoded == input, "level {level}, frame {frame}");
+        }
+    }
 }
