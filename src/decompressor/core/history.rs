@@ -99,6 +99,15 @@ impl Sink for [MaybeUninit<u8>] {
 }
 
 impl History {
+    /// Allocates the most buffer that [`Self::prepare`] asks for in a frame
+    /// whose window, or whose content, is at most `window` bytes.
+    pub(crate) fn reserve(&mut self, window: u64) -> Result<(), DecodeError> {
+        let keep = usize::try_from(window).unwrap_or(usize::MAX);
+        let block = keep.min(BLOCK_SIZE_MAX) + WILDCOPY_OVERLENGTH;
+        let filled = keep.saturating_add(keep.max(BLOCK_SIZE_MAX));
+        grow_zeroed(&mut self.buffer, filled.saturating_add(block))
+    }
+
     /// Forgets everything at a frame start, keeping the allocation.
     pub(crate) fn reset(&mut self) {
         self.filled = 0;
@@ -212,6 +221,27 @@ mod tests {
         assert_eq!(history.pending(), 0);
         history.reset();
         assert_eq!(history.len(), 0);
+    }
+
+    #[test]
+    fn a_reserved_history_is_as_long_as_the_one_a_long_frame_grows() {
+        for window in [1 << 10, BLOCK_SIZE_MAX, 3 * BLOCK_SIZE_MAX] {
+            let block = window.min(BLOCK_SIZE_MAX);
+            let mut grown = History::default();
+            let mut reserved = History::default();
+            reserved.reserve(window as u64).expect("room");
+            let room = reserved.buffer.len();
+            // Blocks for several compactions.
+            for _ in 0..3 * (window + BLOCK_SIZE_MAX) / block {
+                for history in [&mut grown, &mut reserved] {
+                    let (_, start) = history.prepare(window as u64, block).expect("room");
+                    history.commit(start + block);
+                    history.delivered = history.filled;
+                }
+            }
+            assert_eq!(reserved.buffer.len(), room);
+            assert_eq!(grown.buffer.len(), room);
+        }
     }
 
     #[test]

@@ -16,7 +16,7 @@ use super::dictionary::DecoderEntropy;
 use super::literals::LiteralsDecoder;
 use super::sequences::{BlockContext, SequenceSection, SequenceTables};
 use crate::Backend;
-use crate::decompressor::InvalidDataKind;
+use crate::decompressor::{DecodeError, InvalidDataKind};
 use crate::shared::format::{
     BLOCK_COMPRESSED, BLOCK_HEADER_SIZE, BLOCK_RAW, BLOCK_RLE, REP_NUM, REP_START,
 };
@@ -99,6 +99,13 @@ impl BlockDecoder {
     /// Heap bytes held between blocks.
     pub(crate) fn retained_bytes(&self) -> usize {
         self.literals.retained_bytes() + self.sequences.retained_bytes()
+    }
+
+    /// Allocates the tables and the literal buffer for blocks of at most
+    /// `block_max` bytes.
+    pub(crate) fn reserve(&mut self, block_max: usize) -> Result<(), DecodeError> {
+        self.sequences.reserve();
+        self.literals.reserve(block_max)
     }
 
     /// Restores the frame-start state, keeping allocations: the frame

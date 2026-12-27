@@ -977,6 +977,13 @@ impl SequenceTables {
             + self.match_lengths.retained_bytes()
     }
 
+    /// Allocates the tables that RLE and described modes rebuild.
+    pub(crate) fn reserve(&mut self) {
+        self.literal_lengths.table_mut();
+        self.offsets.table_mut();
+        self.match_lengths.table_mut();
+    }
+
     /// Forgets every table at a frame start, keeping their allocations;
     /// with `dictionary_tables`, repeat modes reuse the dictionary's tables
     /// until the frame replaces them (the reference's `fseEntropy`).

@@ -96,7 +96,8 @@ impl DecompressorBuilder {
         self
     }
 
-    /// Builds the decoder; nothing is allocated until it decodes.
+    /// Builds the decoder; nothing is allocated until it decodes, or
+    /// until [`Decompressor::reserve`].
     #[must_use]
     pub fn build(self) -> Decompressor {
         Decompressor {
@@ -122,7 +123,7 @@ impl From<DecoderConfig> for Decompressor {
 
 impl Decompressor {
     /// A decoder with `config` that keeps its buffers between operations;
-    /// nothing is allocated until it decodes.
+    /// nothing is allocated until it decodes, or until [`Self::reserve`].
     #[must_use]
     pub fn new(config: DecoderConfig) -> Self {
         Self::builder(config).build()
@@ -194,6 +195,57 @@ impl Decompressor {
     #[must_use]
     pub fn retained_bytes(&self) -> usize {
         self.stream.retained_bytes()
+    }
+
+    /// Allocates the decoder's buffers now, not during the first operations.
+    ///
+    /// A new decoder holds no buffers: the first frames allocate them. After
+    /// this call, frames within the two sizes decode without an allocation,
+    /// the first one included. A program that builds one decoder per thread
+    /// can call it at start. Larger frames still decode, and grow the
+    /// buffers.
+    ///
+    /// - `max_block_size` is the size of the largest block, compressed or
+    ///   decoded. The format allows 128 KiB; a larger value counts as that.
+    /// - `max_window_size` is the largest window of the frames, or their
+    ///   largest content if that is smaller. A session keeps up to twice as
+    ///   many bytes, and one more block, as history. Pass 0 to allocate no
+    ///   history: one-shot calls need it only for a frame that does not
+    ///   declare its content size and is decoded into a slice. The window
+    ///   limit of the configuration caps the value.
+    ///
+    /// The buffers count in [`Self::retained_bytes`]. [`Self::trim`], and a
+    /// [`RetentionPolicy`] that does not allow so many bytes, release them.
+    /// The buffers of the `io` adapters and output vectors are not part of
+    /// the decoder.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DecodeError::AllocationFailed`] if a buffer of the given
+    /// size cannot be allocated. The decoder stays usable.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use mzstd::Decompressor;
+    /// let mut decoder = Decompressor::default();
+    /// decoder.reserve(128 << 10, 0)?;
+    /// let reserved = decoder.retained_bytes();
+    /// assert!(reserved > 128 << 10);
+    ///
+    /// let frame = [0x28, 0xb5, 0x2f, 0xfd, 0x20, 0x02, 0x11, 0x00, 0x00, b'o', b'k'];
+    /// let mut output = [0; 2];
+    /// decoder.decompress_to_slice(&frame, &mut output)?;
+    /// assert_eq!(&output, b"ok");
+    /// assert_eq!(decoder.retained_bytes(), reserved);
+    /// # Ok::<(), mzstd::DecodeError>(())
+    /// ```
+    pub fn reserve(
+        &mut self,
+        max_block_size: usize,
+        max_window_size: u64,
+    ) -> Result<(), DecodeError> {
+        self.stream.reserve(max_block_size, max_window_size)
     }
 
     /// Releases buffers that `policy` does not allow to keep.

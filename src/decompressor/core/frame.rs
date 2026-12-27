@@ -198,6 +198,12 @@ impl FrameDecoder {
         self.blocks.retained_bytes()
     }
 
+    /// Allocates the entropy tables and buffers for blocks of at most
+    /// `block_max` bytes.
+    pub(crate) fn reserve(&mut self, block_max: usize) -> Result<(), DecodeError> {
+        self.blocks.reserve(block_max)
+    }
+
     /// Drops the entropy tables and buffers, keeping the header.
     pub(crate) fn release(&mut self) {
         self.blocks = BlockDecoder::default();

@@ -30,8 +30,8 @@ use crate::decompressor::{
     FrameMode, InvalidDataKind,
 };
 use crate::shared::format::{
-    BLOCK_HEADER_SIZE, CHECKSUM_SIZE, MAGIC_NUMBER, MAGIC_SKIPPABLE_MASK, MAGIC_SKIPPABLE_START,
-    SKIPPABLE_HEADER_SIZE,
+    BLOCK_HEADER_SIZE, BLOCK_SIZE_MAX, CHECKSUM_SIZE, FRAME_HEADER_SIZE_MAX, MAGIC_NUMBER,
+    MAGIC_SKIPPABLE_MASK, MAGIC_SKIPPABLE_START, SKIPPABLE_HEADER_SIZE,
 };
 use crate::{Backend, FrameFormat};
 
@@ -178,6 +178,25 @@ impl Stream {
         self.final_end = None;
         self.finished = false;
         self.failed = false;
+    }
+
+    /// Allocates the buffers for frames with blocks of at most `block_max`
+    /// bytes and with a window, or a content, of at most `window` bytes;
+    /// only valid between operations. A `window` of 0 leaves out the history
+    /// and the scratch, which only the streaming decoder uses.
+    pub(crate) fn reserve(&mut self, block_max: usize, window: u64) -> Result<(), DecodeError> {
+        let block_max = block_max.min(BLOCK_SIZE_MAX);
+        self.frame.reserve(block_max)?;
+        let window = window.min(self.config.limits().max_window_size());
+        if window == 0 {
+            return Ok(());
+        }
+        self.history.reserve(window)?;
+        // The scratch takes a header, or a block that arrives in pieces.
+        self.scratch.clear();
+        self.scratch
+            .try_reserve_exact(block_max.max(FRAME_HEADER_SIZE_MAX))
+            .map_err(|_| DecodeError::AllocationFailed)
     }
 
     /// Drops every buffer, keeping the operation's state and counters; only

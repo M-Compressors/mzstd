@@ -1136,6 +1136,13 @@ impl HuffmanTable {
                 .map_or(0, |_| size_of::<[RowSlot; TABLE_SIZE]>())
     }
 
+    /// Allocates the pair rows and the lockstep loop's copy where the table
+    /// has none; the first tree that needs them still builds them.
+    pub(crate) fn reserve(&mut self) {
+        self.pairs.get_or_insert_with(PairTable::new);
+        self.lockstep.get_or_insert_with(LockstepRows::new);
+    }
+
     /// Copies the rows into the table the lockstep loop reads.
     fn build_lockstep(&mut self) {
         self.lockstep

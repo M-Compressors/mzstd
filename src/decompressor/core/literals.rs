@@ -17,8 +17,9 @@ use alloc::vec::Vec;
 
 use super::ahead::WriteAhead;
 use super::copy::WILDCOPY_OVERLENGTH;
+use super::history::grow_zeroed;
 use super::huffman::{FIXED_OUT, HuffmanTable, TableKind};
-use crate::decompressor::InvalidDataKind;
+use crate::decompressor::{DecodeError, InvalidDataKind};
 use crate::shared::format::EncodingType;
 
 /// Smallest compressed block: a one-byte literals header and one more byte.
@@ -117,6 +118,19 @@ impl LiteralsDecoder {
             + self.huffman.as_ref().map_or(0, |table| {
                 size_of::<HuffmanTable>() + table.retained_bytes()
             })
+    }
+
+    /// Allocates the Huffman table and the most buffer that
+    /// [`Self::decode`] uses for a block of at most `block_max` bytes.
+    pub(crate) fn reserve(&mut self, block_max: usize) -> Result<(), DecodeError> {
+        self.huffman.get_or_insert_with(Box::default).reserve();
+        let len = block_max + WILDCOPY_OVERLENGTH;
+        let room = if block_max >= FIXED_MIN {
+            len.max(FIXED_OUT)
+        } else {
+            len
+        };
+        grow_zeroed(&mut self.buffer, room)
     }
 
     /// Forgets the previous Huffman table at a frame start, keeping its

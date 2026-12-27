@@ -11,10 +11,11 @@
 //! trained dictionary, each decoder holding the dictionary already parsed,
 //! and a small-frame group the same records compressed without one. A
 //! column group decodes one frame per column buffer, where nearly every
-//! match is short and close.
+//! match is short and close. A first-frame group decodes one small frame
+//! with a new decoder each time, with and without `Decompressor::reserve`.
 
 use hotpath::criterion::{
-    BenchmarkId, Config, Criterion, Throughput, criterion_group, criterion_main,
+    BatchSize, BenchmarkId, Config, Criterion, Throughput, criterion_group, criterion_main,
 };
 use mzstd::dictionary::DecodeDictionary;
 use mzstd::{DecodeOperation, DecodeProgress, DecoderSession, DecoderStatus, Decompressor};
@@ -295,9 +296,65 @@ fn column_frames(c: &mut Criterion) {
     group.finish();
 }
 
+/// The first frame of a new decoder, which allocates every buffer of a
+/// one-shot call, unless `Decompressor::reserve` has. The reference
+/// allocates its context when it is created.
+fn first_frame(c: &mut Criterion) {
+    let input = corpus::binary(8 << 10, 5);
+    let frame = oracle::compress2(&input, &Params::level(1)).expect("reference");
+    let mut output = vec![0u8; input.len()];
+    let reserved = || {
+        let mut decoder = Decompressor::default();
+        decoder.reserve(128 << 10, 0).expect("memory");
+        decoder
+    };
+    let written = reserved()
+        .decompress_to_slice(&frame, &mut output)
+        .expect("decodes");
+    assert_eq!(output[..written], input[..]);
+    println!(
+        "first-frame/binary-8KiB: {} -> {} bytes",
+        input.len(),
+        frame.len()
+    );
+
+    let mut group = c.benchmark_group("decompress-first-frame/binary-8KiB");
+    group.throughput(Throughput::Bytes(input.len() as u64));
+    group.bench_function("mzstd", |b| {
+        b.iter_batched_ref(
+            Decompressor::default,
+            |decoder| {
+                decoder
+                    .decompress_to_slice(black_box(&frame), &mut output)
+                    .expect("decodes")
+            },
+            BatchSize::LargeInput,
+        );
+    });
+    group.bench_function("mzstd-reserved", |b| {
+        b.iter_batched_ref(
+            reserved,
+            |decoder| {
+                decoder
+                    .decompress_to_slice(black_box(&frame), &mut output)
+                    .expect("decodes")
+            },
+            BatchSize::LargeInput,
+        );
+    });
+    group.bench_function("zstd", |b| {
+        b.iter_batched_ref(
+            oracle::Decoder::new,
+            |decoder| decoder.decompress_into(black_box(&frame), &mut output),
+            BatchSize::LargeInput,
+        );
+    });
+    group.finish();
+}
+
 criterion_group! {
     name = benches;
     config = Config::default().sample_size(10);
-    targets = one_shot, streaming, dictionary, column_frames
+    targets = one_shot, streaming, dictionary, column_frames, first_frame
 }
 criterion_main!(benches);

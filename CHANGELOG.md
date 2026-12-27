@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **`Decompressor::reserve` allocates a decoder's buffers ahead.** A new
+  decoder allocates its tables and buffers during its first frames: 14
+  allocations in a first pass over small frames. The new call,
+  `reserve(max_block_size, max_window_size)`, makes them when the caller
+  chooses, for example when a program starts its worker threads. Frames within
+  the two sizes then decode without an allocation, the first one included;
+  larger frames grow the buffers as before. The call moves the work and does
+  not remove it. A decoder on which it is not called does what it did.
+  `benches/decompress.rs` gains the `decompress-first-frame` group.
+
 ## [v0.2.20](https://github.com/M-Compressors/mzstd/releases/tag/v0.2.20) - 2026-12-26
 
 - **Security: long distance matching with the `fast` strategy lost data

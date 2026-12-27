@@ -78,6 +78,7 @@ classDiagram
         +retention() RetentionPolicy
         +backend() Backend
         +retained_bytes() usize
+        +reserve(max_block_size, max_window_size) Result
         +trim(RetentionPolicy)
         +decompress(src) Vec~u8~
         +decompress_into(src, Vec) Range
@@ -163,7 +164,8 @@ classDiagram
   are infallible. The backend defaults to the best detected level. These
   constructors can be infallible because every configuration value is validated
   where it is built (`DecodeLimits::with_max_window_log` returns
-  `DecodeConfigError`). Nothing is allocated until the first decode.
+  `DecodeConfigError`). Nothing is allocated until the first decode or
+  `reserve`.
 - **`DecoderConfig`** is a `Copy` value with `DEFAULT`, `Default` and
   `From<DecodeLimits>` / `From<FrameMode>`.
   - `FrameMode::Concatenated` (default) decodes every frame until the input
@@ -214,6 +216,21 @@ classDiagram
 
   `trim` applies a policy once. A release drops every buffer but keeps the
   session state, so a finished session still reports `Finished`.
+- **Reservation.** `reserve(max_block_size, max_window_size)` allocates ahead
+  what the first frames would allocate. Frames within the two sizes then
+  decode without an allocation:
+  - `BlockDecoder::reserve` allocates the three sequence tables, the Huffman
+    table with its pair rows and lockstep copy, and the literal buffer for the
+    largest block (at most 128 KiB). No table counts as built, so frames
+    decode as they do without the call.
+  - For a window above 0, `Stream::reserve` also allocates the history and the
+    scratch buffer, which only the streaming decoder uses. The window is cut
+    to the configured limit. `History::reserve` allocates the most that
+    `prepare` asks for: `window + max(window, 128 KiB)`, one block and the
+    copies' overlength.
+
+  Larger frames grow the buffers as before. Retention applies to reserved
+  buffers too.
 - **I/O.** `reader(R)` and `writer(W)` (module `decompressor::io`) own one
   8 KiB buffer each. A failed `DecoderWriter::finish` returns the writer in
   the crate-wide `io::FinishError`.

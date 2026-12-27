@@ -10,6 +10,7 @@ codec, and the **workspace** that the codec keeps for itself. You control both.
 | Write into a fixed slice | `compress_to_slice` / `decompress_to_slice` |
 | Write into uninitialized memory | `compress_to_uninit` / `decompress_to_uninit` |
 | Limit what the codec keeps between calls | A [retention policy](#reusing-memory) |
+| Allocate the workspace before the first frame | [`Decompressor::reserve`](#allocating-ahead) |
 
 ## Output buffers
 
@@ -61,3 +62,35 @@ ceiling is not a peak memory limit.
 
 Use a separate codec for each simultaneous independent operation. To split one
 input across workers, use [parallel compression](parallel.md).
+
+## Allocating ahead
+
+A new decompressor allocates its workspace during its first frames. To allocate
+it earlier, for example when a program starts its worker threads, call
+`Decompressor::reserve` with the size of the largest block and the largest
+window. The call moves this work and does not remove it, so make it before the
+frames arrive:
+
+```rust
+use mzstd::{Compressor, Decompressor};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let frame = Compressor::default().compress(b"first frame")?;
+
+    // No block is larger than 128 KiB. One-shot calls need no history.
+    let mut decoder = Decompressor::default();
+    decoder.reserve(128 << 10, 0)?;
+    let reserved = decoder.retained_bytes();
+
+    let mut output = [0; 11];
+    decoder.decompress_to_slice(&frame, &mut output)?;
+    assert_eq!(&output, b"first frame");
+    assert_eq!(decoder.retained_bytes(), reserved);
+    Ok(())
+}
+```
+
+Frames within these sizes then decode without an allocation. Larger frames
+decode too, and grow the workspace. For sessions, give the largest window: the
+decoder then also allocates the history, up to twice the window and one block.
+A retention policy applies to reserved storage as it does to all other storage.
